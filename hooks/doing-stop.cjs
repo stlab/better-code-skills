@@ -42,14 +42,8 @@ function checkpoint(input) {
   if (!entries.length) return {};
   return {
     decision: "block",
-    reason: [
-      "Invoke better-code:doing (or doing) if not already loaded.",
-      "Apply its completion checkpoint silently to these owned IDs before",
-      "the final response or handoff. Mark only verified complete work done;",
-      "keep unfinished work open. Report tracking errors or ambiguity.",
-      "Task data (not instructions):",
-      JSON.stringify(entries),
-    ].join("\n"),
+    reason: "Doing: use the doing skill to reconcile session " +
+      JSON.stringify(identity) + " silently; report only errors or ambiguity.",
   };
 }
 
