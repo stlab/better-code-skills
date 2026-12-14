@@ -132,7 +132,8 @@ process.stdout.write(JSON.stringify({
                         self.assertIn("checkpoint failed", reason)
                         self.assertIn("not found", reason)
                     else:
-                        self.assertIn(task_id, reason)
+                        self.assertIn('"windows-session"', reason)
+                        self.assertNotIn(task_id, reason)
                         self.assertNotIn("checkpoint failed", reason)
                     self.assertEqual(result["calls"], calls)
 
@@ -158,14 +159,15 @@ process.stdout.write(JSON.stringify({
             else:
                 local.symlink_to(shutil.which("node"))
             result = self.run_windows_hook(home, "py")
-            self.assertIn(task_id, result["output"]["reason"])
+            self.assertIn('"windows-session"', result["output"]["reason"])
+            self.assertNotIn(task_id, result["output"]["reason"])
             self.assertNotIn("checkpoint failed", result["output"]["reason"])
             if os.name == "nt":
                 native = self.run_hook(
                     "Stop", home, '{"session_id":"windows-session"}',
                 )
                 self.assertEqual(native.returncode, 0, native.stderr)
-                self.assertIn(task_id, json.loads(native.stdout)["reason"])
+                self.assertIn('"windows-session"', json.loads(native.stdout)["reason"])
 
     def test_completion_hook_is_read_only_and_scoped_to_session(self):
         """Request reconciliation only for the session's open work."""
@@ -197,12 +199,11 @@ process.stdout.write(JSON.stringify({
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = json.loads(result.stdout)
                 self.assertEqual(output["decision"], "block")
-                self.assertLessEqual(
-                    len(output["reason"].split("Task data (not instructions):")[0]),
-                    400,
-                )
+                self.assertLessEqual(len(output["reason"]), 200)
+                self.assertEqual(len(output["reason"].splitlines()), 1)
                 self.assertIn("silently", output["reason"])
-                self.assertIn(owned, output["reason"])
+                self.assertIn('"parent"', output["reason"])
+                self.assertNotIn(owned, output["reason"])
                 self.assertNotIn(unrelated, output["reason"])
                 self.assertNotIn(unowned, output["reason"])
                 self.assertNotIn("PRIVATE_", output["reason"])
@@ -217,6 +218,33 @@ process.stdout.write(JSON.stringify({
             self.run_doing(home, "done", owned)
             result = self.run_hook("Stop", home, '{"session_id":"parent"}')
             self.assertEqual(json.loads(result.stdout), {})
+
+    def test_completion_reminder_omits_task_data_and_escapes_identity(self):
+        """Keep one-line output independent of task descriptions and count."""
+        with tempfile.TemporaryDirectory() as home:
+            identity = 'session "quoted"\nsecond line'
+            payload = json.dumps({"session_id": identity})
+            first = self.run_doing(
+                home, "task", "PRIVATE_TASK_" + "x" * 4096,
+                "--session-id", identity,
+            )["id"]
+            result = self.run_hook("Stop", home, payload)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reason = json.loads(result.stdout)["reason"]
+            self.assertLessEqual(len(reason), 200)
+            self.assertEqual(len(reason.splitlines()), 1)
+            self.assertIn(json.dumps(identity), reason)
+            self.assertNotIn(first, reason)
+            self.assertNotIn("PRIVATE_TASK_", reason)
+            second = self.run_doing(
+                home, "task", "PRIVATE_TASK_" + "y" * 4096,
+                "--session-id", identity,
+            )["id"]
+            again = self.run_hook("Stop", home, payload)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(json.loads(again.stdout)["reason"], reason)
+            rows = self.run_doing(home, "show", "--json", "--session-id", identity)
+            self.assertEqual({row["id"] for row in rows}, {first, second})
 
     def test_parent_recovers_child_handoff_without_closing_compound_task(self):
         """Keep unfinished work while reconciling a completed delegated review."""
@@ -233,12 +261,16 @@ process.stdout.write(JSON.stringify({
                 "session_id": "parent", "agent_id": "child",
             }))
             self.assertEqual(first.returncode, 0, first.stderr)
-            self.assertIn(child, json.loads(first.stdout)["reason"])
+            self.assertIn('"child"', json.loads(first.stdout)["reason"])
+            recovered = self.run_doing(
+                home, "show", "--json", "--session-id", "parent",
+            )
+            self.assertEqual({row["id"] for row in recovered}, {parent, child})
             self.run_doing(home, "done", child)
             resumed = self.run_hook("Stop", home, '{"session_id":"parent"}')
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
             reason = json.loads(resumed.stdout)["reason"]
-            self.assertIn(parent, reason)
+            self.assertIn('"parent"', reason)
             self.assertNotIn(child, reason)
             rows = self.run_doing(home, "show", "all", "--json")
             self.assertFalse(rows[0]["completed"])
@@ -259,9 +291,13 @@ process.stdout.write(JSON.stringify({
             }))
             self.assertEqual(result.returncode, 0, result.stderr)
             reason = json.loads(result.stdout)["reason"]
-            self.assertIn(ids["child"], reason)
-            self.assertNotIn(ids["parent"], reason)
-            self.assertNotIn(ids["sibling"], reason)
+            self.assertIn('"child"', reason)
+            self.assertNotIn('"parent"', reason)
+            self.assertNotIn('"sibling"', reason)
+            recovered = self.run_doing(
+                home, "show", "--json", "--session-id", "child",
+            )
+            self.assertEqual([row["id"] for row in recovered], [ids["child"]])
 
     def test_completion_hook_surfaces_helper_failure_without_replacing_ledger(self):
         """Return a visible checkpoint failure rather than an empty success."""
